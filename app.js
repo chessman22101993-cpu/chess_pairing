@@ -16,7 +16,10 @@
     info: $('#pairingInfo'), toast: $('#toast')
   };
 
-  let state = loadState();
+  const savedData = loadState();
+  let tournaments = savedData.tournaments;
+  let activeTournamentId = savedData.activeTournamentId;
+  let state = tournaments.find((item) => item.id === activeTournamentId) || tournaments[0];
   let toastTimer;
   let managedPlayerId = null;
   let deferredInstallPrompt = null;
@@ -24,21 +27,35 @@
   function loadState() {
     try {
       const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
-      if (saved && Array.isArray(saved.players)) {
-        if (saved.tournament && !Array.isArray(saved.tournament.lockedRounds)) {
-          const tournament = saved.tournament;
+      let records = Array.isArray(saved?.tournaments) ? saved.tournaments : (saved && Array.isArray(saved.players) ? [{ ...saved, id: saved.id || createId() }] : []);
+      if (!records.length) records = [createTournamentState()];
+      records = records.filter((item) => item && Array.isArray(item.players)).map((item) => {
+        item.id = item.id || createId();
+        item.name = String(item.name || '');
+        item.format = item.format === 'roundRobin' ? 'roundRobin' : 'swiss';
+        item.roundsPlanned = Math.max(1, Math.min(20, Number(item.roundsPlanned) || 5));
+        if (item.tournament && !Array.isArray(item.tournament.lockedRounds)) {
+          const tournament = item.tournament;
           const lockedThrough = tournament.complete ? tournament.rounds.length : tournament.currentRound;
           tournament.lockedRounds = Array.from({ length: Math.max(0, lockedThrough) }, (_, index) => index);
         }
-        return saved;
-      }
-      return { players: [], format: 'swiss', roundsPlanned: 5, name: '', tournament: null };
+        return item;
+      });
+      if (!records.length) records = [createTournamentState()];
+      const active = records.some((item) => item.id === saved?.activeTournamentId) ? saved.activeTournamentId : records[0].id;
+      return { tournaments: records, activeTournamentId: active };
     } catch (_) {
-      return { players: [], format: 'swiss', roundsPlanned: 5, name: '', tournament: null };
+      return { tournaments: [createTournamentState()], activeTournamentId: null };
     }
   }
 
-  function save() { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
+  function createId() { return `t-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`; }
+  function createTournamentState() { return { id: createId(), players: [], format: 'swiss', roundsPlanned: 5, name: '', tournament: null }; }
+  function save() {
+    if (!tournaments.some((item) => item.id === state.id)) tournaments.push(state);
+    activeTournamentId = state.id;
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ tournaments, activeTournamentId }));
+  }
   function escapeHTML(value) {
     return String(value).replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
   }
@@ -516,6 +533,29 @@
   }
 
   function formatPoints(points) { return Number.isInteger(points) ? String(points) : points.toFixed(1); }
+  function tournamentLabel(item) {
+    const name = String(item.name || '').trim() || 'New tournament';
+    const status = item.tournament ? (item.tournament.complete ? 'Complete' : `Round ${item.tournament.currentRound + 1}/${item.tournament.totalRounds}`) : 'Setup';
+    return `${name} · ${status}`;
+  }
+  function tournamentToolbar() {
+    const options = tournaments.map((item) => `<option value="${escapeHTML(item.id)}" ${item.id === state.id ? 'selected' : ''}>${escapeHTML(tournamentLabel(item))}</option>`).join('');
+    return `<select class="tournament-switcher" id="tournamentSwitcher" aria-label="Switch tournament">${options}</select><button class="button button-secondary" id="newTournament" type="button">＋ New tournament</button>`;
+  }
+  function syncTournamentSwitcher() {
+    const select = $('#tournamentSwitcher');
+    if (select) select.innerHTML = tournaments.map((item) => `<option value="${escapeHTML(item.id)}" ${item.id === state.id ? 'selected' : ''}>${escapeHTML(tournamentLabel(item))}</option>`).join('');
+  }
+  function createNewTournament() {
+    const next = createTournamentState();
+    tournaments.push(next);
+    state = next;
+    selectedRound = 0;
+    save();
+    render();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
   function renderTournament() {
     const tournament = currentTournament();
     if (!tournament) return;
@@ -525,7 +565,7 @@
     els.title.textContent = tournament.complete ? 'Final standings' : 'Tournament desk';
     els.subtitle.textContent = tournament.complete ? 'Tournament complete. Review and export the final table.' : 'Record results round by round and track the standings.';
     const canAddLatePlayer = tournament.format === 'swiss' && !tournament.complete && tournament.currentRound + 1 < tournament.totalRounds;
-    els.headingActions.innerHTML = `${canAddLatePlayer ? '<button class="button button-quiet" id="printRoundButton">▤ Print round</button><button class="button button-quiet" id="backupExport">↓ Backup</button><button class="button button-quiet" id="backupImportAction">↑ Restore</button><button class="button button-secondary late-player-action" id="latePlayerAction">＋ Add late player</button>' : '<button class="button button-quiet" id="printRoundButton">▤ Print round</button><button class="button button-quiet" id="backupExport">↓ Backup</button><button class="button button-quiet" id="backupImportAction">↑ Restore</button>'}<button class="button button-quiet" id="newTournament">＋ New tournament</button><button class="button button-secondary install-app-button hidden" id="installAppButton" type="button">↓ Install app</button>`;
+    els.headingActions.innerHTML = `${tournamentToolbar()}<button class="button button-quiet" id="printRoundButton">▤ Print round</button><button class="button button-quiet" id="backupExport">↓ Backup</button><button class="button button-quiet" id="backupImportAction">↑ Restore</button>${canAddLatePlayer ? '<button class="button button-secondary late-player-action" id="latePlayerAction">＋ Add late player</button>' : ''}<button class="button button-secondary install-app-button hidden" id="installAppButton" type="button">↓ Install app</button>`;
     syncInstallButton();
     els.summaryName.textContent = state.name;
     els.summaryFormat.textContent = tournament.format === 'swiss' ? 'SWISS SYSTEM' : 'ROUND ROBIN';
@@ -541,7 +581,7 @@
     els.tournament.classList.add('hidden');
     els.title.textContent = 'Tournament desk';
     els.subtitle.textContent = 'Set up your field, make pairings, and keep the standings moving.';
-    els.headingActions.innerHTML = '<button class="button button-quiet" id="backupExport">↓ Backup</button><button class="button button-quiet" id="backupImportAction">↑ Restore</button><button class="button button-secondary install-app-button hidden" id="installAppButton" type="button">↓ Install app</button>';
+    els.headingActions.innerHTML = `${tournamentToolbar()}<button class="button button-quiet" id="backupExport">↓ Backup</button><button class="button button-quiet" id="backupImportAction">↑ Restore</button><button class="button button-secondary install-app-button hidden" id="installAppButton" type="button">↓ Install app</button>`;
     syncInstallButton();
     els.name.value = state.name || '';
     els.roundCount.value = state.roundsPlanned || 5;
@@ -650,21 +690,16 @@
     try {
       const raw = JSON.parse(await file.text());
       const restored = normalizeBackup(raw);
-      if ((state.players.length || state.tournament) && !window.confirm('Restore this backup and replace the current roster or tournament?')) return;
+      restored.id = createId();
+      tournaments.push(restored);
       state = restored;
       selectedRound = restored.tournament?.currentRound || 0;
-      save(); render(); toast('Tournament backup restored.');
+      save(); render(); toast('Backup restored as a new tournament.');
     } catch (error) {
       toast(error instanceof SyntaxError ? 'That file is not valid JSON.' : (error.message || 'Could not restore this backup.'));
     } finally {
       $('#restoreBackupFile').value = '';
     }
-  }
-
-  function resetTournament() {
-    if (!window.confirm('Start a new tournament? This will clear this tournament and its results.')) return;
-    state = { players: [], format: 'swiss', roundsPlanned: 5, name: '', tournament: null };
-    selectedRound = 0; save(); render(); window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
   function parseBulk(text) {
@@ -697,7 +732,7 @@
   els.clearPlayers.addEventListener('click', () => { state.players = []; save(); renderPlayerList(); });
   $('#bulkAdd').addEventListener('click', () => { parseBulk($('#bulkPlayers').value); $('#bulkPlayers').value = ''; });
   els.start.addEventListener('click', startTournament);
-  els.name.addEventListener('input', () => { state.name = els.name.value; save(); });
+  els.name.addEventListener('input', () => { state.name = els.name.value; save(); syncTournamentSwitcher(); });
   els.roundCount.addEventListener('change', () => { updateRoundPreview(); save(); });
   $('#roundMinus').addEventListener('click', () => { els.roundCount.value = Math.max(1, (Number(els.roundCount.value) || 1) - 1); updateRoundPreview(); save(); });
   $('#roundPlus').addEventListener('click', () => { els.roundCount.value = Math.min(20, (Number(els.roundCount.value) || 1) + 1); updateRoundPreview(); save(); });
@@ -723,7 +758,16 @@
   });
   els.nextRound.addEventListener('click', advanceRound);
   $('#exportCsv').addEventListener('click', exportStandings);
-  els.headingActions.addEventListener('click', (event) => { if (event.target.closest('#newTournament')) resetTournament(); });
+  els.headingActions.addEventListener('click', (event) => { if (event.target.closest('#newTournament')) createNewTournament(); });
+  els.headingActions.addEventListener('change', (event) => {
+    if (!event.target.matches('#tournamentSwitcher')) return;
+    const selected = tournaments.find((item) => item.id === event.target.value);
+    if (!selected) return;
+    state = selected;
+    activeTournamentId = selected.id;
+    selectedRound = selected.tournament?.currentRound || 0;
+    save(); render();
+  });
   els.headingActions.addEventListener('click', (event) => { if (event.target.closest('#latePlayerAction')) openLatePlayerDialog(); });
   els.headingActions.addEventListener('click', (event) => {
     if (event.target.closest('#printRoundButton')) window.print();
